@@ -1,218 +1,201 @@
 (function () {
 	'use strict';
 
-	var script = document.currentScript;
-	var config = {};
+	const script = document.currentScript;
+	let config;
 
 	try {
-		config = JSON.parse(script && script.getAttribute('data-config') || '{}');
+		config = JSON.parse(script.getAttribute('data-config'));
 	} catch (error) {
 		console.error('Simple Lightbox Gallery: invalid configuration.', error);
 		return;
 	}
 
-	if (typeof VenoBox === 'undefined') {
-		console.error('Simple Lightbox Gallery: VenoBox script not loaded.');
+	if (!config || typeof VenoBox === 'undefined') {
 		return;
 	}
 
-	var options = config.venobox || {};
-	var controls = config.controls || {};
-	var labels = config.labels || {};
-	var selector = options.selector || '.gallery__item a';
-	var activeItem = null;
-	var imageProbeId = 0;
+	const { venobox: options, controls, labels } = config;
+	const groups = new Map();
+	const links = Array.from(document.querySelectorAll(options.selector)).filter(link => {
+		return link.hasAttribute('href') && !link.closest('figcaption') && link.querySelector('img');
+	});
 
-	function queryCurrentItem(dialog, preferredItem) {
-		var displayedImage = dialog && dialog.querySelector('.vbox-content img');
-		if (displayedImage) {
-			var displayedURL = displayedImage.currentSrc || displayedImage.src;
-			var items = document.querySelectorAll(selector);
-			for (var index = 0; index < items.length; index++) {
-				if (items[index].href === displayedURL) return items[index];
+	if (!links.length) {
+		return;
+	}
+
+	// Respect explicit groups and fill in missing metadata for custom gallery markup.
+	for (const link of links) {
+		const gallery = link.closest('.gallery') || link.closest('.gallery-wrapper') || document;
+		if (!groups.has(gallery)) {
+			const publishedGroup = gallery.querySelector('.gallery__item a[data-gall^="galleryGroup-"]');
+			groups.set(gallery, publishedGroup?.dataset.gall || 'slg-group-' + (groups.size + 1));
+		}
+
+		if (!link.dataset.gall) {
+			link.dataset.gall = config.separate === false ? 'galleryGroup' : groups.get(gallery);
+		}
+
+		if (config.captions === false) {
+			link.removeAttribute('data-title');
+		} else if (config.captions && !link.hasAttribute('data-title')) {
+			const caption = link.closest('.gallery__item').querySelector('figcaption');
+			if (caption) {
+				link.dataset.title = caption.innerHTML.trim();
 			}
 		}
-		return preferredItem;
-	}
 
-	function syncFocusableState(control) {
-		if (!control) return;
-		if (control.classList.contains('vbox-hidden')) {
-			control.setAttribute('aria-hidden', 'true');
-			control.setAttribute('tabindex', '-1');
-		} else {
-			control.removeAttribute('aria-hidden');
-			if (!control.classList.contains('vbox-close')) control.removeAttribute('tabindex');
+		link.setAttribute('aria-haspopup', 'dialog');
+		link.setAttribute('data-slg-image', '');
+		if (
+			!link.querySelector('img').alt.trim() &&
+			!link.textContent.trim() &&
+			!link.hasAttribute('aria-label') &&
+			!link.hasAttribute('aria-labelledby')
+		) {
+			link.setAttribute('aria-label', link.title || labels.imageAltFallback);
 		}
 	}
 
-	function localizeCopyConfirmation(button) {
-		if (!button || button.dataset.slgLocalized === 'true') return;
-		button.dataset.slgLocalized = 'true';
-		button.addEventListener('click', function () {
-			var tooltip = button.querySelector('.vbox-tooltip-text');
-			if (!tooltip) return;
+	options.selector = '[data-slg-image]';
+	let opener = null;
 
-			var observer = new MutationObserver(function () {
-				if (tooltip.textContent.trim()) {
-					tooltip.textContent = labels.copied;
-					observer.disconnect();
-				}
-			});
-			observer.observe(tooltip, { childList: true, subtree: true });
-			window.setTimeout(function () { observer.disconnect(); }, 1500);
-		});
+	function labelControl(button, title) {
+		if (!button) {
+			return;
+		}
+
+		button.setAttribute('aria-label', title);
+		if (button.classList.contains('vbox-hidden')) {
+			button.setAttribute('aria-hidden', 'true');
+			button.tabIndex = -1;
+		} else {
+			button.removeAttribute('aria-hidden');
+			button.removeAttribute('tabindex');
+		}
 	}
 
-	function enhanceLightbox(preferredItem) {
-		var dialog = document.querySelector('.vbox-overlay');
-		if (!dialog) return;
+	function configureSharing(dialog) {
+		const share = dialog.querySelector('.vbox-share-mobile');
+		const download = dialog.querySelector('.vbox-share a[download]');
+		const copy = dialog.querySelector('.vbox-share-copy');
+		const container = dialog.querySelector('.vbox-share');
 
-		activeItem = queryCurrentItem(dialog, preferredItem || activeItem);
+		if (share) {
+			if (controls.share && typeof navigator.share === 'function') {
+				share.setAttribute('aria-label', labels.share);
+			} else {
+				share.remove();
+			}
+		}
+
+		if (download) {
+			if (controls.download) {
+				download.setAttribute('aria-label', labels.download);
+				download.setAttribute('rel', 'noopener');
+			} else {
+				download.remove();
+			}
+		}
+
+		if (copy) {
+			if (controls.copyLink && typeof navigator.clipboard?.writeText === 'function') {
+				copy.setAttribute('aria-label', labels.copyLink);
+			} else {
+				(copy.closest('.vbox-tooltip') || copy).remove();
+			}
+		}
+
+		if (container) {
+			container.classList.toggle('vbox-hidden', !container.children.length);
+		}
+	}
+
+	function enhanceLightbox(item) {
+		const dialog = document.querySelector('.vbox-overlay');
+		if (!opener || !dialog) {
+			return;
+		}
+
 		dialog.setAttribute('role', 'dialog');
 		dialog.setAttribute('aria-modal', 'true');
 		dialog.setAttribute('aria-label', labels.dialog);
+		labelControl(dialog.querySelector('.vbox-close'), labels.close);
+		labelControl(dialog.querySelector('.vbox-prev'), labels.previous);
+		labelControl(dialog.querySelector('.vbox-next'), labels.next);
 
-		var closeButton = dialog.querySelector('.vbox-close');
-		var previousButton = dialog.querySelector('.vbox-prev');
-		var nextButton = dialog.querySelector('.vbox-next');
-		if (closeButton) closeButton.setAttribute('aria-label', labels.close);
-		if (previousButton) previousButton.setAttribute('aria-label', labels.previous);
-		if (nextButton) nextButton.setAttribute('aria-label', labels.next);
-		syncFocusableState(previousButton);
-		syncFocusableState(nextButton);
-
-		var counter = dialog.querySelector('.vbox-num');
+		const counter = dialog.querySelector('.vbox-num');
 		if (counter) {
-			var countMatch = counter.textContent.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
-			if (countMatch) counter.textContent = countMatch[1] + labels.counterSeparator + countMatch[2];
+			const match = counter.textContent.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
+			if (match) {
+				counter.textContent = match[1] + labels.counterSeparator + match[2];
+			}
 			counter.setAttribute('aria-live', 'polite');
 		}
 
-		var preloader = dialog.querySelector('.vbox-preloader');
+		const preloader = dialog.querySelector('.vbox-preloader');
 		if (preloader) {
 			preloader.setAttribute('role', 'status');
-			preloader.setAttribute('aria-live', 'polite');
 			preloader.setAttribute('aria-label', labels.loading);
 		}
 
-		var displayedImage = dialog.querySelector('.vbox-content img');
-		if (displayedImage) {
-			var thumbnail = activeItem && activeItem.querySelector('img');
-			if (thumbnail && thumbnail.hasAttribute('alt')) {
-				displayedImage.alt = thumbnail.alt;
-			} else {
-				displayedImage.alt = labels.imageAltFallback;
-			}
+		// Different thumbnails may link to the same full-size file.
+		const displayed = dialog.querySelector('.vbox-content img');
+		if (displayed && item) {
+			const thumbnail = item.querySelector('img');
+			displayed.alt = thumbnail?.getAttribute('alt') ?? labels.imageAltFallback;
 		}
 
-		var shareButton = dialog.querySelector('.vbox-share-mobile');
-		if (shareButton) {
-			if (controls.share) shareButton.setAttribute('aria-label', labels.share);
-			else shareButton.remove();
-		}
+		configureSharing(dialog);
+	}
 
-		var downloadButton = dialog.querySelector('.vbox-share a[download]');
-		if (downloadButton) {
-			if (controls.download) {
-				downloadButton.setAttribute('aria-label', labels.download);
-				downloadButton.setAttribute('rel', 'noopener');
-			} else {
-				downloadButton.remove();
-			}
-		}
-
-		var copyButton = dialog.querySelector('.vbox-share-copy');
-		if (copyButton) {
-			if (controls.copyLink && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-				copyButton.setAttribute('aria-label', labels.copyLink);
-				localizeCopyConfirmation(copyButton);
-			} else {
-				var copyWrapper = copyButton.closest('.vbox-tooltip');
-				if (copyWrapper) copyWrapper.remove();
-				else copyButton.remove();
-			}
-		}
-
-		var shareContainer = dialog.querySelector('.vbox-share');
-		if (shareContainer) {
-			shareContainer.classList.toggle('vbox-hidden', !shareContainer.children.length);
+	function onKeydown(event) {
+		if (!controls.keyboardNavigation && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+			event.stopImmediatePropagation();
 		}
 	}
 
-	function showImageError(item, probeId) {
-		if (probeId !== imageProbeId || item !== activeItem) return;
-		var dialog = document.querySelector('.vbox-overlay');
-		if (!dialog) return;
-
-		var content = dialog.querySelector('.vbox-content');
-		var preloader = dialog.querySelector('.vbox-preloader');
-		if (!content) return;
-
-		content.classList.add('slg-load-failed');
-		content.replaceChildren();
-		var errorMessage = document.createElement('div');
-		errorMessage.className = 'vbox-child slg-load-error';
-		errorMessage.setAttribute('role', 'alert');
-		errorMessage.textContent = labels.loadError;
-		content.appendChild(errorMessage);
-		if (preloader) preloader.classList.add('vbox-hidden');
-	}
-
-	function monitorImage(item) {
-		if (!item || item.dataset.vbtype) return;
-		activeItem = item;
-		var probeId = ++imageProbeId;
-		var probe = new Image();
-		probe.onload = function () {
-			if (probeId !== imageProbeId || item !== activeItem) return;
-			var content = document.querySelector('.vbox-content');
-			if (content) content.classList.remove('slg-load-failed');
-		};
-		probe.onerror = function () { showImageError(item, probeId); };
-		probe.src = item.href;
-	}
-
-	if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+	if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
 		options.initialScale = 1;
 		options.transitionSpeed = 0;
 		options.navSpeed = 0;
+		options.reducedMotion = true;
 	}
 
-	options.focusItem = true;
-	options.navKeyboard = true;
+	options.copiedLabel = labels.copied;
+	options.focusItem = false;
 	options.onPreOpen = function (item) {
-		activeItem = item;
-		monitorImage(item);
-		window.setTimeout(function () { enhanceLightbox(item); }, 0);
+		if (document.querySelector('.vbox-overlay')) {
+			return false;
+		}
+
+		opener = item;
+		document.addEventListener('keydown', onKeydown, true);
+		queueMicrotask(() => enhanceLightbox(item));
 		return true;
 	};
-	options.onPostOpen = function (item) {
-		activeItem = item;
+	options.onPreClose = function () {
+		const trigger = opener;
+		opener = null;
+		document.removeEventListener('keydown', onKeydown, true);
+		if (trigger?.isConnected) {
+			trigger.focus({ preventScroll: true });
+		}
+		return true;
+	};
+	options.onPostOpen = enhanceLightbox;
+	options.onNavComplete = enhanceLightbox;
+	options.onContentLoaded = function (content, item) {
 		enhanceLightbox(item);
 	};
-	options.onNavComplete = function (item) {
-		activeItem = item;
-		monitorImage(item);
-		enhanceLightbox(item);
+	options.onImageError = function () {
+		const message = document.createElement('div');
+		message.className = 'slg-load-error';
+		message.setAttribute('role', 'alert');
+		message.textContent = labels.loadError;
+		return message;
 	};
-	options.onContentLoaded = function () {
-		enhanceLightbox(activeItem);
-	};
-
-	if (!controls.keyboardNavigation) {
-		document.addEventListener('keydown', function (event) {
-			if (!document.querySelector('.vbox-overlay')) return;
-			if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-				event.stopImmediatePropagation();
-			}
-		}, true);
-	}
-
-	var bodyObserver = new MutationObserver(function () {
-		if (document.querySelector('.vbox-overlay')) enhanceLightbox(activeItem);
-	});
-	bodyObserver.observe(document.body, { childList: true });
 
 	new VenoBox(options);
 }());

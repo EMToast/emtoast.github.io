@@ -13,10 +13,6 @@
 	text-align: center;
 }
 
-.vbox-content.slg-load-failed {
-	opacity: 1 !important;
-}
-
 @media (prefers-reduced-motion: reduce) {
 	.vbox-overlay *,
 	.vbox-overlay *::before,
